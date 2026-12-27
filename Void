@@ -1,312 +1,120 @@
--- Cyber Combat Assist v1 | WindUI | Universal Auto Clicker + Triggerbot (PC & Mobile)
-local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
+--[[
+    Shift Lock Executor Script
+    - PC: press K or Shift to toggle
+    - Mobile: tap the button
+    - Works in any game (locks mouse to center, character follows camera)
+]]
 
+--// Services
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
-local LocalPlayer = Players.LocalPlayer
-local Camera = workspace.CurrentCamera
-local IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
+local StarterGui = game:GetService("StarterGui")
 
-local function getHum() local c = LocalPlayer.Character return c and c:FindFirstChildOfClass("Humanoid") end
-local function getRoot() local c = LocalPlayer.Character return c and c:FindFirstChild("HumanoidRootPart") end
-local function notify(t) pcall(function()
-    game:GetService("StarterGui"):SetCore("SendNotification", {Title="Combat Assist", Text=t, Duration=2}) end)
-end
+--// Config
+local TOGGLE_KEYS = { Enum.KeyCode.K, Enum.KeyCode.LeftShift }
 
--- ===== UNIVERSAL INPUT LAYER (PC + MOBILE, executor-safe) =====
-local attackMode = {
-    executorClick = true,   -- mouse1click / mouse1press
-    vimClick = true,        -- VirtualInputManager mouse click/tap
-    toolActivate = true,    -- tool:Activate()
-    keyPress = false,       -- send keyboard key (E)
-    tapKey = Enum.KeyCode.E,
-}
+--// State
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+local enabled = false
+local loopConn
 
-local function getMousePos()
-    local ok, pos = pcall(function() return UserInputService:GetMouseLocation() end)
-    return ok and pos or Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
-end
+--// Try to disable the game's built-in shiftlock conflict & mouse icon reset
+pcall(function()
+    StarterGui:SetCore("DisablePlayerA11yHints", {})
+end)
 
-local function moveMouseTo(x, y)
-    pcall(function() mousemoveabs(x, y) end)
-    pcall(function()
-        if mouse.MoveMouseAbs then mouse.MoveMouseAbs(x, y) end
+--// Build UI
+local existing = player:FindFirstChild("PlayerGui"):FindFirstChild("ShiftLockExecGui")
+if existing then existing:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "ShiftLockExecGui"
+gui.ResetOnSpawn = false
+gui.DisplayOrder = 9999
+gui.Parent = player:WaitForChild("PlayerGui")
+
+-- Reticle (center icon when ON)
+local reticle = Instance.new("Frame")
+reticle.AnchorPoint = Vector2.new(0.5, 0.5)
+reticle.Position = UDim2.new(0.5, 0, 0.5, 0)
+reticle.Size = UDim2.fromOffset(14, 14)
+reticle.Rotation = 45
+reticle.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
+reticle.BackgroundTransparency = 0.25
+reticle.Visible = false
+reticle.Parent = gui
+Instance.new("UICorner", reticle).CornerRadius = UDim.new(0, 2)
+
+-- Toggle button
+local btn = Instance.new("TextButton")
+btn.AnchorPoint = Vector2.new(1, 1)
+btn.Position = UDim2.new(1, -15, 1, -100)
+btn.Size = UDim2.fromOffset(65, 65)
+btn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
+btn.BackgroundTransparency = 0.3
+btn.Text = "🔓"
+btn.TextSize = 28
+btn.TextColor3 = Color3.new(1, 1, 1)
+btn.Parent = gui
+Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
+
+--// Functions
+local function setEnabled(state)
+    enabled = state
+    reticle.Visible = state
+    btn.Text = state and "🔒" or "🔓"
+    btn.BackgroundColor3 = state and Color3.fromRGB(0, 170, 255) or Color3.fromRGB(35, 35, 35)
+
+    if loopConn then
+        loopConn:Disconnect()
+        loopConn = nil
+    end
+
+    if not state then
+        UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+        UserInputService.MouseIconEnabled = true
+        return
+    end
+
+    -- Main loop: lock cursor + rotate character to camera
+    loopConn = RunService.RenderStepped:Connect(function()
+        UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+        UserInputService.MouseIconEnabled = true
+
+        local char = player.Character
+        local hrp = char and char:FindFirstChild("HumanoidRootPart")
+        if hrp then
+            local look = camera.CFrame.LookVector
+            local flat = Vector3.new(look.X, 0, look.Z)
+            if flat.Magnitude > 0.01 then
+                flat = flat.Unit
+                hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + flat)
+            end
+        end
     end)
 end
 
-local function clickAt(pos)
-    local did = false
-    if attackMode.executorClick then
-        if type(mouse1click) == "function" then
-            pcall(mouse1click) did = true
-        elseif type(mouse1press) == "function" and type(mouse1release) == "function" then
-            pcall(mouse1press) pcall(mouse1release) did = true
-        end
+--// Inputs
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if table.find(TOGGLE_KEYS, input.KeyCode) then
+        setEnabled(not enabled)
     end
-    if attackMode.vimClick then
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, true, game, 0)
-            VirtualInputManager:SendMouseButtonEvent(pos.X, pos.Y, 0, false, game, 0)
-        end)
-        did = true
-    end
-    if IS_MOBILE and type(tap) == "function" then
-        pcall(tap, pos.X, pos.Y) did = true
-    end
-    return did
-end
+end)
 
-local function sendAttackKey()
-    if not attackMode.keyPress then return end
-    pcall(function()
-        VirtualInputManager:SendKeyEvent(true, attackMode.tapKey, false, game)
-        VirtualInputManager:SendKeyEvent(false, attackMode.tapKey, false, game)
-    end)
-end
+btn.MouseButton1Click:Connect(function()
+    setEnabled(not enabled)
+end)
 
-local function triggerTool()
-    if not attackMode.toolActivate then return end
-    local char = LocalPlayer.Character
-    if not char then return end
-    local tool = char:FindFirstChildOfClass("Tool")
-    if tool then pcall(function() tool:Activate() end) end
-end
+btn.TouchTap:Connect(function()
+    setEnabled(not enabled)
+end)
 
--- one full swing attempt
-local function universalAttack(screenPos)
-    if screenPos then
-        moveMouseTo(screenPos.X, screenPos.Y)
-    end
-    clickAt(screenPos or getMousePos())
-    sendAttackKey()
-    triggerTool()
-end
+--// Reset on respawn
+player.CharacterAdded:Connect(function()
+    setEnabled(false)
+end)
 
--- raycaster: find an entity part under a screen point (works on any model/part)
-local function entityUnderPoint(x, y)
-    local ray = Camera:ViewportPointToRay(x, y)
-    local params = RaycastParams.new()
-    params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = {
-        LocalPlayer.Character,
-        (game:GetService("Players").LocalPlayer.Character or game:GetService("Players").LocalPlayer),
-    }
-    local result = workspace:Raycast(ray.Origin, ray.Direction * 200, params)
-    if result then
-        return result.Instance, result.Distance
-    end
-    return nil
-end
-
--- does this part belong to an entity we can attack?
-local function entityRootFromPart(part)
-    if not part then return nil end
-    local model = part:FindFirstAncestorOfClass("Model")
-    if not model then return nil end
-    if model == LocalPlayer.Character then return nil end
-    local hum = model:FindFirstChildOfClass("Humanoid")
-    local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
-    if hum and root then
-        return { model = model, root = root, isPlayer = Players:GetPlayerFromCharacter(model) ~= nil }
-    end
-    return nil
-end
-
--- ===== TRIGGERBOT STATE =====
-local trig = {
-    enabled = false,
-    range = 20,
-    delayTime = 0.1,
-    freeCursorRadius = 0,   -- if >0, target must be within this pixel radius of mouse
-}
-
-local function findTargetByScan()
-    local myRoot = getRoot()
-    if not myRoot then return nil end
-    local mousePos = getMousePos()
-    local best, bestDist
-    -- players first (direct & fast)
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= LocalPlayer and plr.Character then
-            local root = plr.Character:FindFirstChild("HumanoidRootPart")
-            local hum = plr.Character:FindFirstChildOfClass("Humanoid")
-            if root and hum and hum.Health > 0 then
-                local d = (root.Position - myRoot.Position).Magnitude
-                if d <= trig.range then
-                    local okScreen, sp = pcall(function() return Camera:WorldToViewportPoint(root.Position) end)
-                    if okScreen and sp.Z > 0 then
-                        if trig.freeCursorRadius <= 0 or (Vector2.new(sp.X, sp.Y) - mousePos).Magnitude <= trig.freeCursorRadius then
-                            if not bestDist or d < bestDist then
-                                bestDist = d
-                                best = { model = plr.Character, root = root, screenPos = Vector2.new(sp.X, sp.Y) }
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    if best then return best end
-    -- then any Humanoid model in workspace (NPCs / mobs anywhere)
-    for _, obj in ipairs(workspace:GetDescendants()) do
-        if obj:IsA("Model") and obj ~= LocalPlayer.Character then
-            local hum = obj:FindFirstChildOfClass("Humanoid")
-            local root = obj:FindFirstChild("HumanoidRootPart") or obj.PrimaryPart
-            if hum and root and hum.Health > 0 and Players:GetPlayerFromCharacter(obj) == nil then
-                local d = (root.Position - myRoot.Position).Magnitude
-                if d <= trig.range then
-                    local okScreen, sp = pcall(function() return Camera:WorldToViewportPoint(root.Position) end)
-                    if okScreen and sp.Z > 0 then
-                        if trig.freeCursorRadius <= 0 or (Vector2.new(sp.X, sp.Y) - mousePos).Magnitude <= trig.freeCursorRadius then
-                            if not bestDist or d < bestDist then
-                                bestDist = d
-                                best = { model = obj, root = root, screenPos = Vector2.new(sp.X, sp.Y) }
-                            end
-                        end
-                    end
-                end
-            end
-        end
-    end
-    return best
-end
-
-local function findTargetAtCursor()
-    local mousePos = getMousePos()
-    local part, dist = entityUnderPoint(mousePos.X, mousePos.Y)
-    local e = entityRootFromPart(part)
-    if not e then return nil end
-    local myRoot = getRoot()
-    if not myRoot then return nil end
-    if (e.root.Position - myRoot.Position).Magnitude <= trig.range then
-        e.screenPos = mousePos
-        return e
-    end
-    return nil
-end
-
-local function findTarget()
-    return findTargetAtCursor() or findTargetByScan()
-end
-
--- ===== UI =====
-local Window = WindUI:CreateWindow({
-    Title = "Combat Assist",
-    Icon = "swords",
-    Theme = "Dark",
-    Size = UDim2.fromOffset(400, 380),
-})
-local TabTrig  = Window:Tab({ Title = "Triggerbot", Icon = "target" })
-local TabClick = Window:Tab({ Title = "Auto Clicker", Icon = "mouse-pointer-click" })
-
--- ---- Triggerbot tab ----
-TabTrig:Slider({ Title = "Target Range (studs)", Value = { Min = 1, Max = 30, Default = 20 },
-    Callback = function(v) trig.range = v end })
-TabTrig:Slider({ Title = "Swing Delay (seconds)", Value = { Min = 0, Max = 1, Default = 0.1 },
-    Callback = function(v) trig.delayTime = v end })
-TabTrig:Slider({ Title = "Mouse Radius px (0 = any on screen)", Value = { Min = 0, Max = 400, Default = 0 },
-    Callback = function(v) trig.freeCursorRadius = v end })
-
-TabTrig:Toggle({ Title = "Attack via Executor Click", Value = true, Callback = function(s) attackMode.executorClick = s end })
-TabTrig:Toggle({ Title = "Attack via VirtualInputManager", Value = true, Callback = function(s) attackMode.vimClick = s end })
-TabTrig:Toggle({ Title = "Attack via Tool:Activate()", Value = true, Callback = function(s) attackMode.toolActivate = s end })
-TabTrig:Toggle({ Title = "Attack via Keypress (E)", Value = false, Callback = function(s) attackMode.keyPress = s end })
-
-local trigLoopActive = false
-TabTrig:Toggle({ Title = "Triggerbot ON", Value = false, Callback = function(state)
-    trig.enabled = state
-    if state and not trigLoopActive then
-        trigLoopActive = true
-        task.spawn(function()
-            while trigLoopActive do
-                if trig.enabled then
-                    local target = findTarget()
-                    if target then
-                        universalAttack(target.screenPos)
-                        task.wait(math.max(trig.delayTime, 0.01))
-                    else
-                        task.wait(0.04)
-                    end
-                else
-                    task.wait(0.1)
-                end
-            end
-        end)
-        notify("Triggerbot ON — range " .. trig.range)
-    else
-        notify("Triggerbot OFF")
-    end
-end end)
-
-TabTrig:Button({ Title = "Test Target Detection", Callback = function()
-    local t = findTarget()
-    if t then
-        local d = getRoot() and (t.root.Position - getRoot().Position).Magnitude or -1
-        notify((t.isPlayer and "Player" or "NPC") .. ": " .. t.model.Name .. " @ " .. string.format("%.1f", d) .. " studs")
-    else
-        notify("No target within " .. trig.range .. " studs")
-    end
-end })
-
-TabTrig:Toggle({ Title = "Debug Highlight Target", Value = false, Callback = function(state)
-    if state then
-        task.spawn(function()
-            while true do
-                local old = workspace:FindFirstChild("CA_DebugHL")
-                if old then old:Destroy() end
-                if trig.enabled then
-                    local t = findTarget()
-                    if t then
-                        local h = Instance.new("Highlight")
-                        h.Name = "CA_DebugHL"
-                        h.FillColor = Color3.fromRGB(0, 255, 0)
-                        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                        h.Parent = t.model
-                    end
-                end
-                task.wait(0.2)
-            end
-        end)
-    end
-end })
-
--- ---- Auto Clicker tab ----
-local clicker = { enabled = false, delayTime = 0.1 }
-
-TabClick:Slider({ Title = "Click Delay (seconds)", Value = { Min = 0.01, Max = 1, Default = 0.1 },
-    Callback = function(v) clicker.delayTime = v end })
-TabClick:Toggle({ Title = "Attack via Executor Click", Value = true, Callback = function(s) attackMode.executorClick = s end })
-TabClick:Toggle({ Title = "Attack via VirtualInputManager", Value = true, Callback = function(s) attackMode.vimClick = s end })
-TabClick:Toggle({ Title = "Attack via Tool:Activate()", Value = true, Callback = function(s) attackMode.toolActivate = s end })
-TabClick:Toggle({ Title = "Attack via Keypress (E)", Value = false, Callback = function(s) attackMode.keyPress = s end })
-
-local clickerLoopActive = false
-TabClick:Toggle({ Title = "Auto Clicker ON", Value = false, Callback = function(state)
-    clicker.enabled = state
-    if state and not clickerLoopActive then
-        clickerLoopActive = true
-        task.spawn(function()
-            while clickerLoopActive do
-                if clicker.enabled then
-                    universalAttack(nil)
-                    task.wait(math.max(clicker.delayTime, 0.01))
-                else
-                    task.wait(0.1)
-                end
-            end
-        end)
-        notify("Auto Clicker ON")
-    else
-        notify("Auto Clicker OFF")
-    end
-end end)
-
-TabClick:Button({ Title = "Single Click Test", Callback = function()
-    universalAttack(nil)
-    notify("Click test sent")
-end })
-
-Window:SelectTab(1)
-notify("Combat Assist loaded (" .. (IS_MOBILE and "mobile" or "PC") .. ")")
+print("[ShiftLock] Loaded — press K or Shift to toggle.")
