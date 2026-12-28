@@ -1,108 +1,276 @@
---[[
-    Shift Lock Executor Script (v3 - FIXED)
-    - PC: press K or Shift to toggle
-    - Mobile: tap the button
-    - Uses Roblox's native CameraRelative rotation, so camera + character
-      behave exactly like real shift lock, in any game.
-]]
+-- Universal Triggerbot | WindUI | center-raycast detection + team check + simulated input
+local WindUI = loadstring(game:HttpGet("https://raw.githubusercontent.com/Footagesus/WindUI/main/dist/main.lua"))()
 
---// Services
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local UserGameSettings = UserSettings():GetService("UserGameSettings")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+local LocalPlayer = Players.LocalPlayer
+local Camera = workspace.CurrentCamera
 
---// Config
-local TOGGLE_KEYS = { Enum.KeyCode.K, Enum.KeyCode.LeftShift }
+local IS_MOBILE = UserInputService.TouchEnabled and not UserInputService.KeyboardEnabled
 
---// State
-local player = Players.LocalPlayer
-local camera = workspace.CurrentCamera
-local enabled = false
-local lockConn = nil
-
---// Build UI
-local existing = player:FindFirstChild("PlayerGui"):FindFirstChild("ShiftLockExecGui")
-if existing then existing:Destroy() end
-
-local gui = Instance.new("ScreenGui")
-gui.Name = "ShiftLockExecGui"
-gui.ResetOnSpawn = false
-gui.DisplayOrder = 9999
-gui.Parent = player:WaitForChild("PlayerGui")
-
--- Reticle (center icon when ON)
-local reticle = Instance.new("Frame")
-reticle.AnchorPoint = Vector2.new(0.5, 0.5)
-reticle.Position = UDim2.new(0.5, 0, 0.5, 0)
-reticle.Size = UDim2.fromOffset(14, 14)
-reticle.Rotation = 45
-reticle.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-reticle.BackgroundTransparency = 0.25
-reticle.Visible = false
-reticle.Parent = gui
-Instance.new("UICorner", reticle).CornerRadius = UDim.new(0, 2)
-
--- Toggle button
-local btn = Instance.new("TextButton")
-btn.AnchorPoint = Vector2.new(1, 1)
-btn.Position = UDim2.new(1, -15, 1, -100)
-btn.Size = UDim2.fromOffset(65, 65)
-btn.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-btn.BackgroundTransparency = 0.3
-btn.Text = "🔓"
-btn.TextSize = 28
-btn.TextColor3 = Color3.new(1, 1, 1)
-btn.Parent = gui
-Instance.new("UICorner", btn).CornerRadius = UDim.new(1, 0)
-
---// Enable / disable
-local function setEnabled(state)
-	enabled = state
-	reticle.Visible = state
-	btn.Text = state and "🔒" or "🔓"
-	btn.BackgroundColor3 = state and Color3.fromRGB(0, 170, 255) or Color3.fromRGB(35, 35, 35)
-
-	if state then
-		-- Continuous loop: keeps the cursor locked and rotation type set,
-		-- re-applying every frame in case the game's scripts reset them.
-		lockConn = RunService.RenderStepped:Connect(function()
-			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-			UserGameSettings.RotationType = Enum.RotationType.CameraRelative
-		end)
-	else
-		if lockConn then
-			lockConn:Disconnect()
-			lockConn = nil
-		end
-		UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-		UserInputService.MouseIconEnabled = true
-		UserGameSettings.RotationType = Enum.RotationType.MovementRelative
-	end
+local function notify(t) pcall(function()
+    game:GetService("StarterGui"):SetCore("SendNotification", {Title="Universal Triggerbot", Text=t, Duration=2}) end)
 end
 
---// Inputs
-UserInputService.InputBegan:Connect(function(input, gp)
-	if gp then return end
-	if table.find(TOGGLE_KEYS, input.KeyCode) then
-		setEnabled(not enabled)
-	end
-end)
+-- ============ SETTINGS ============
+local cfg = {
+    enabled = false,
+    delay = 0.08,          -- seconds between shots
+    maxRange = 250,        -- max raycast distance (studs)
+    teamCheck = true,
+    colorTeamCheck = false,
+    wallOnly = true,       -- raycast must not pass through walls (raycast inherently stops at walls)
+    useClick = true,
+    useVIM = true,
+    useActivate = true,
+    useKey = false,
+    key = Enum.KeyCode.E,
+    aimAssistAngle = 0,    -- optional: extra degrees of tolerance around center ray
+}
 
-btn.MouseButton1Click:Connect(function()
-	setEnabled(not enabled)
-end)
+-- ============ STEP 1: TARGET DETECTION (camera center raycast) ============
+-- Returns: instance hit by ray from camera through screen center
+local function raycastFromCenter(range)
+    local vp = Camera.ViewportSize
+    local ray = Camera:ViewportPointToRay(vp.X / 2, vp.Y / 2) -- exactly screen center
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    local exclude = { Camera }
+    if LocalPlayer.Character then table.insert(exclude, LocalPlayer.Character) end
+    params.FilterDescendantsInstances = exclude
+    params.IgnoreWater = true
+    local result = workspace:Raycast(ray.Origin, ray.Direction * range, params)
+    if result then
+        return result.Instance, result.Distance
+    end
+    return nil, nil
+end
 
-btn.TouchTap:Connect(function()
-	setEnabled(not enabled)
-end)
+-- optional tolerance cone: raycast grid around center if nothing on center pixel
+local function raycastWithTolerance(range, angleDeg)
+    local part, dist = raycastFromCenter(range)
+    if part then return part, dist end
+    if angleDeg <= 0 then return nil end
+    local vp = Camera.ViewportSize
+    local radiusPx = math.tan(math.rad(angleDeg)) * (vp.Y / 2) / math.tan(math.rad(Camera.FieldOfView / 2))
+    for _, off in ipairs({
+        Vector2.new(vp.X / 2 + radiusPx, vp.Y / 2),
+        Vector2.new(vp.X / 2 - radiusPx, vp.Y / 2),
+        Vector2.new(vp.X / 2, vp.Y / 2 + radiusPx),
+        Vector2.new(vp.X / 2, vp.Y / 2 - radiusPx),
+    }) do
+        local ray = Camera:ViewportPointToRay(off.X, off.Y)
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = { LocalPlayer.Character }
+        params.IgnoreWater = true
+        local result = workspace:Raycast(ray.Origin, ray.Direction * range, params)
+        if result and result.Instance then
+            return result.Instance, result.Distance
+        end
+    end
+    return nil
+end
 
---// Reset on respawn
-player.CharacterAdded:Connect(function()
-	task.wait(0.5)
-	if enabled then
-		setEnabled(false)
-	end
-end)
+-- ============ STEP 2: PLAYER VERIFICATION ============
+-- Checks the hit part belongs to another player's character model (not terrain/static)
+local function verifyPlayerTarget(part)
+    if not part then return nil end
+    local model = part:FindFirstAncestorOfClass("Model")
+    if not model then return nil end
+    if model == LocalPlayer.Character then return nil end
+    local plr = Players:GetPlayerFromCharacter(model)
+    if not plr then
+        -- allow NPC/humanoid models when NPC mode enabled
+        if not cfg.npcMode then
+            -- if this model has no owner player, still allow if it's a Humanoid entity and npcMode on
+            return nil
+        end
+    end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return nil end
+    local root = model:FindFirstChild("HumanoidRootPart") or part
+    return { plr = plr, model = model, hum = hum, root = root }
+end
 
-print("[ShiftLock] Loaded — press K or Shift to toggle.")
+-- ============ STEP 3: TEAM CHECKING ============
+local function sameTeam(target)
+    if not cfg.teamCheck or not target.plr then return false end
+    local myPlr = LocalPlayer
+    -- Roblox Team object check
+    if myPlr.Team ~= nil and target.plr.Team ~= nil and myPlr.Team == target.plr.Team then
+        return true
+    end
+    -- TeamColor check (common across games)
+    if myPlr.TeamColor ~= nil and target.plr.TeamColor ~= nil and myPlr.TeamColor == target.plr.TeamColor then
+        return true
+    end
+    return false
+end
+
+local function colorTeamCheck(target)
+    if not cfg.colorTeamCheck then return false end
+    local myChar, tgChar = LocalPlayer.Character, target.model
+    if not myChar or not tgChar then return false end
+    -- compare dominant BodyColor/Torso color if game uses colored teams
+    local myPart = myChar:FindFirstChild("HumanoidRootPart")
+    local tgPart = tgChar:FindFirstChild("HumanoidRootPart")
+    if myPart and tgPart then
+        local myCol, tgCol = myPart.Color, tgPart.Color
+        if myCol == tgCol then
+            local r, g, b = myCol.R, myCol.G, myCol.B
+            -- ignore near-white/near-black default colors
+            if not ((r > 0.9 and g > 0.9 and b > 0.9) or (r < 0.1 and g < 0.1 and b < 0.1)) then
+                return true
+            end
+        end
+    end
+    return false
+end
+
+-- allow targeting NPCs toggle
+cfg.npcMode = false
+local function findValidTarget()
+    local part = raycastWithTolerance(cfg.maxRange, cfg.aimAssistAngle)
+    local target = verifyPlayerTarget(part)
+    if not target then return nil end
+    if target.plr then
+        if sameTeam(target) or colorTeamCheck(target) then
+            return nil
+        end
+    end
+    return target
+end
+
+-- ============ STEP 4: SIMULATED INPUT ============
+local function simulateFire()
+    local mp
+    pcall(function() mp = UserInputService:GetMouseLocation() end)
+    mp = mp or Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+
+    if cfg.useClick then
+        if type(mouse1click) == "function" then
+            pcall(mouse1click)
+        elseif type(mouse1press) == "function" and type(mouse1release) == "function" then
+            pcall(mouse1press) pcall(mouse1release)
+        end
+    end
+    if cfg.useVIM then
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(mp.X, mp.Y, 0, true, game, 0)
+            VirtualInputManager:SendMouseButtonEvent(mp.X, mp.Y, 0, false, game, 0)
+        end)
+        if IS_MOBILE and type(tap) == "function" then
+            pcall(tap, mp.X, mp.Y)
+        end
+    end
+    if cfg.useActivate then
+        local tool = LocalPlayer.Character and LocalPlayer.Character:FindFirstChildOfClass("Tool")
+        if tool then pcall(function() tool:Activate() end) end
+    end
+    if cfg.useKey then
+        pcall(function()
+            VirtualInputManager:SendKeyEvent(true, cfg.key, false, game)
+            VirtualInputManager:SendKeyEvent(false, cfg.key, false, game)
+        end)
+    end
+end
+
+-- ============ UI ============
+local Window = WindUI:CreateWindow({
+    Title = "Universal Triggerbot",
+    Icon = "crosshair",
+    Theme = "Dark",
+    Size = UDim2.fromOffset(420, 460),
+})
+local TabMain = Window:Tab({ Title = "Triggerbot", Icon = "crosshair" })
+
+TabMain:Slider({ Title = "Shot Delay (seconds)", Value = { Min = 0.01, Max = 1, Default = 0.08 },
+    Callback = function(v) cfg.delay = v end })
+TabMain:Slider({ Title = "Max Range (studs)", Value = { Min = 20, Max = 600, Default = 250 },
+    Callback = function(v) cfg.maxRange = v end })
+TabMain:Slider({ Title = "Aim Tolerance (degrees)", Value = { Min = 0, Max = 10, Default = 0 },
+    Callback = function(v) cfg.aimAssistAngle = v end })
+
+TabMain:Toggle({ Title = "Team Check (don't shoot teammates)", Value = true, Callback = function(s) cfg.teamCheck = s end })
+TabMain:Toggle({ Title = "Team Color Check", Value = false, Callback = function(s) cfg.colorTeamCheck = s end })
+TabMain:Toggle({ Title = "Include NPCs / Dummies", Value = false, Callback = function(s) cfg.npcMode = s end })
+
+TabMain:Toggle({ Title = "Simulate: Executor Click", Value = true, Callback = function(s) cfg.useClick = s end })
+TabMain:Toggle({ Title = "Simulate: VirtualInputManager Click/Tap", Value = true, Callback = function(s) cfg.useVIM = s end })
+TabMain:Toggle({ Title = "Simulate: Tool:Activate()", Value = true, Callback = function(s) cfg.useActivate = s end })
+TabMain:Toggle({ Title = "Simulate: Keypress", Value = false, Callback = function(s) cfg.useKey = s end })
+
+-- main loop
+local loopRunning = false
+TabMain:Toggle({ Title = "Triggerbot ON", Value = false, Callback = function(state)
+    cfg.enabled = state
+    if state and not loopRunning then
+        loopRunning = true
+        task.spawn(function()
+            while loopRunning do
+                if cfg.enabled then
+                    local target = findValidTarget()
+                    if target then
+                        simulateFire()
+                        task.wait(math.max(cfg.delay, 0.01))
+                    else
+                        task.wait(0.03)
+                    end
+                else
+                    task.wait(0.1)
+                end
+            end
+        end)
+        notify("Triggerbot ON")
+    elseif not state then
+        notify("Triggerbot OFF")
+    end
+end end)
+
+TabMain:Button({ Title = "Test What's Under Center", Callback = function()
+    local part, dist = raycastFromCenter(cfg.maxRange)
+    if not part then
+        notify("Nothing under screen center")
+        return
+    end
+    local t = verifyPlayerTarget(part)
+    if t then
+        notify("Target: " .. (t.plr and t.plr.Name or t.model.Name) .. " @ " .. string.format("%.0f", dist or 0) .. " studs")
+    else
+        notify("Hit '" .. part.Name .. "' (not an enemy character)")
+    end
+end })
+
+TabMain:Button({ Title = "Single Fire Test", Callback = function()
+    simulateFire()
+    notify("Fire test sent")
+end })
+
+TabMain:Toggle({ Title = "Debug Highlight Target", Value = false, Callback = function(state)
+    if state then
+        task.spawn(function()
+            while true do
+                local old = workspace:FindFirstChild("UTB_DebugHL")
+                if old then old:Destroy() end
+                if cfg.enabled then
+                    local t = findValidTarget()
+                    if t then
+                        local h = Instance.new("Highlight")
+                        h.Name = "UTB_DebugHL"
+                        h.FillColor = Color3.fromRGB(0, 255, 0)
+                        h.FillTransparency = 0
+                        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+                        h.Parent = t.model
+                    end
+                end
+                task.wait(0.15)
+            end
+        end)
+    end
+end })
+
+Window:SelectTab(1)
+notify("Universal Triggerbot loaded (" .. (IS_MOBILE and "mobile" or "PC") .. ")")
